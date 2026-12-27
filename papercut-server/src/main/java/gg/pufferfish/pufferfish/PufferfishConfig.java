@@ -23,7 +23,7 @@ import java.util.List;
 
 public class PufferfishConfig {
 	
-	private static final YamlFile config = new YamlFile();
+	private static volatile YamlFile config = new YamlFile();
 	private static int updates = 0;
 	
 	private static ConfigurationSection convertToBukkit(org.simpleyaml.configuration.ConfigurationSection section) {
@@ -48,14 +48,17 @@ public class PufferfishConfig {
 	
 	public static void load() throws IOException {
 		File configFile = new File("pufferfish.yml");
+		YamlFile loadedConfig = new YamlFile();
 		
 		if (configFile.exists()) {
 			try {
-				config.load(configFile);
+				loadedConfig.load(configFile);
 			} catch (InvalidConfigurationException e) {
 				throw new IOException(e);
 			}
 		}
+		// Swap only after a successful parse so a failed reload preserves the old config.
+		config = loadedConfig;
 		
 		getString("info.version", "1.0");
 		setComment("info",
@@ -170,6 +173,7 @@ public class PufferfishConfig {
 	}
 	
 	private static boolean getBoolean(String key, @Nullable String oldKey, boolean defaultValue, String... comment) {
+		migrateLegacyKey(key, oldKey);
 		ensureDefault(key, defaultValue, comment);
 		return config.getBoolean(key, defaultValue);
 	}
@@ -179,6 +183,7 @@ public class PufferfishConfig {
 	}
 	
 	private static int getInt(String key, @Nullable String oldKey, int defaultValue, String... comment) {
+		migrateLegacyKey(key, oldKey);
 		ensureDefault(key, defaultValue, comment);
 		return config.getInt(key, defaultValue);
 	}
@@ -188,6 +193,7 @@ public class PufferfishConfig {
 	}
 	
 	private static double getDouble(String key, @Nullable String oldKey, double defaultValue, String... comment) {
+		migrateLegacyKey(key, oldKey);
 		ensureDefault(key, defaultValue, comment);
 		return config.getDouble(key, defaultValue);
 	}
@@ -197,6 +203,7 @@ public class PufferfishConfig {
 	}
 	
 	private static String getOldString(String key, @Nullable String oldKey, String defaultValue, String... comment) {
+		migrateLegacyKey(key, oldKey);
 		ensureDefault(key, defaultValue, comment);
 		return config.getString(key, defaultValue);
 	}
@@ -206,8 +213,16 @@ public class PufferfishConfig {
 	}
 	
 	private static List<String> getStringList(String key, @Nullable String oldKey, List<String> defaultValue, String... comment) {
+		migrateLegacyKey(key, oldKey);
 		ensureDefault(key, defaultValue, comment);
 		return config.getStringList(key);
+	}
+
+	private static void migrateLegacyKey(String key, @Nullable String oldKey) {
+		if (oldKey != null && !oldKey.equals(key) && !config.contains(key) && config.contains(oldKey)) {
+			config.set(key, config.get(oldKey));
+			config.set(oldKey, null);
+		}
 	}
 
     public static boolean dearEnabled;

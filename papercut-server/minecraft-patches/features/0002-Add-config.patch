@@ -12,7 +12,7 @@ index 26a9fd255156a24946bf79eaf6b686c27e324b88..713b62403304a031c948e2b9d343e529
          // Paper end - rewrite chunk system
          // Paper start - Improved watchdog support - move final shutdown items here
          Util.shutdownExecutors();
-+        gr1mly4memes.papercut.PapercutConfig.createWorldSections = false; // Papercut
++        gr1mly4memes.papercut.PapercutConfig.shutdown(); // Papercut
          this.onServerExit();
          // Paper end - Improved watchdog support - move final shutdown items here
      }

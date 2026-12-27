@@ -17,6 +17,6 @@ public class ReloadCommand implements PapercutSubcommand {
         MinecraftServer server = MinecraftServer.getServer();
         PapercutConfig.init((File) server.options.valueOf("papercut-settings"));
         Command.broadcastCommandMessage(sender, text("Papercut config reload complete.", GREEN));
-        return false;
+        return true;
     }
 }
