@@ -32,9 +32,17 @@ import java.util.logging.Level;
 
 public class ProfilingManager {
 
-    private static Flare currentFlare;
+    private static volatile Flare currentFlare;
     private static ScheduledFuture<?> currentTask = null;
-    private static ScheduledExecutorService ses = new ScheduledThreadPoolExecutor(1);
+    private static ScheduledExecutorService ses = newScheduledExecutor();
+
+    private static ScheduledExecutorService newScheduledExecutor() {
+        return new ScheduledThreadPoolExecutor(1, runnable -> {
+            Thread thread = new Thread(runnable, "Pufferfish Profiling Scheduler");
+            thread.setDaemon(true);
+            return thread;
+        });
+    }
 
     public static synchronized boolean isProfiling() {
         return currentFlare != null && currentFlare.isRunning();
@@ -54,7 +62,14 @@ public class ProfilingManager {
 
     public static synchronized boolean start(ProfileType profileType) throws UserReportableException {
         if (currentFlare != null && !currentFlare.isRunning()) {
-            currentFlare = null; // errored out
+            stop();
+        }
+        if (currentTask != null) {
+            currentTask.cancel(false);
+            currentTask = null;
+        }
+        if (ses.isShutdown()) {
+            ses = newScheduledExecutor();
         }
         if (isProfiling()) {
             return false;
@@ -126,29 +141,36 @@ public class ProfilingManager {
     }
 
     public static synchronized boolean stop() {
-        if (!isProfiling()) {
-            return false;
+        Flare flare = currentFlare;
+        boolean wasRunning = flare != null && flare.isRunning();
+
+        if (currentTask != null) {
+            currentTask.cancel(false);
+            currentTask = null;
         }
-        if (!currentFlare.isRunning()) {
+        if (flare == null) {
+            return wasRunning;
+        }
+        if (!flare.isRunning()) {
             currentFlare = null;
             return true;
         }
+
         PufferfishLogger.LOGGER.log(Level.INFO, "Flare has been stopped: " + getProfilingUri());
         try {
-            currentFlare.stop();
+            flare.stop();
         } catch (IllegalStateException e) {
             PufferfishLogger.LOGGER.log(Level.WARNING, "Error occurred stopping Flare", e);
+        } finally {
+            currentFlare = null;
         }
-        currentFlare = null;
-
-        try {
-            currentTask.cancel(true);
-        } catch (Throwable t) {
-            PufferfishLogger.LOGGER.log(Level.WARNING, "Error occurred stopping Flare", t);
-        }
-
-        currentTask = null;
         return true;
+    }
+
+    /** Stops profiling and releases the scheduler during server shutdown. */
+    public static synchronized void shutdown() {
+        stop();
+        ses.shutdownNow();
     }
 
 }

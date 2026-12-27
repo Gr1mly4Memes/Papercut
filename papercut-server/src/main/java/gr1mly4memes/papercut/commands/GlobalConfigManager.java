@@ -11,73 +11,93 @@ import org.bukkit.Bukkit;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
-import java.util.HashMap;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.logging.Level;
 
 public class GlobalConfigManager {
 
     private static boolean firstLoad = true;
-    private static final Map<String, VerifiedConfig> verifiedConfigs = new HashMap<>();
+    private static final Map<String, VerifiedConfig> verifiedConfigs = new ConcurrentHashMap<>();
 
-    public static void init() {
+    public GlobalConfigManager() {
+    }
+
+    public static synchronized void init() {
         verifiedConfigs.clear();
 
         Class<PapercutConfig> clazz = PapercutConfig.class;
         for (Field field : clazz.getDeclaredFields()) {
-            if (Modifier.isStatic(field.getModifiers())) {
-                field.setAccessible(true);
+            if (!Modifier.isStatic(field.getModifiers())) {
+                continue;
+            }
+            field.setAccessible(true);
 
-                RemovedConfig removedConfig = field.getAnnotation(RemovedConfig.class);
-                if (removedConfig != null) {
-                    RemovedVerifiedConfig verifiedConfig = RemovedVerifiedConfig.build(removedConfig, field);
-                    verifiedConfig.run();
-                }
+            RemovedConfig removedConfig = field.getAnnotation(RemovedConfig.class);
+            if (removedConfig != null) {
+                RemovedVerifiedConfig.build(removedConfig, field).run();
+            }
 
-                GlobalConfig globalConfig = field.getAnnotation(GlobalConfig.class);
-                if (globalConfig != null) {
-                    try {
-                        VerifiedConfig verifiedConfig = VerifiedConfig.build(globalConfig, field);
+            GlobalConfig globalConfig = field.getAnnotation(GlobalConfig.class);
+            if (globalConfig == null) {
+                continue;
+            }
 
-                        if (globalConfig.lock() && !firstLoad) {
-                            verifiedConfigs.put(verifiedConfig.path.substring("settings.".length()), verifiedConfig);
-                            continue;
-                        }
+            try {
+                VerifiedConfig verifiedConfig = VerifiedConfig.build(globalConfig, field);
+                String path = verifiedConfig.path;
+                String key = path.substring("settings.".length());
 
-                        ConfigVerify<? super Object> verify = verifiedConfig.verify;
-                        boolean isEnumConfig = verify instanceof ConfigVerify.EnumConfigVerify;
-
-                        Object defValue = isEnumConfig ? field.get(null).toString() : field.get(null);
-                        PapercutConfig.config.addDefault(verifiedConfig.path, defValue);
-
-                        try {
-                            Object savedValue = PapercutConfig.config.get(verifiedConfig.path);
-                            if (isEnumConfig) {
-                                savedValue = verify.convert(savedValue.toString());
-                            }
-                            String checkInfo = verify.check(null, savedValue);
-
-                            if (checkInfo == null) {
-                                field.set(null, savedValue);
-                            } else {
-                                throw new IllegalArgumentException(checkInfo);
-                            }
-                        } catch (IllegalArgumentException | ClassCastException e) {
-                            PapercutConfig.config.set(verifiedConfig.path, defValue);
-                            PapercutLogger.LOGGER.warning(e.getMessage() + ", reset to " + defValue);
-                        }
-
-                        verifiedConfigs.put(verifiedConfig.path.substring("settings.".length()), verifiedConfig);
-                    } catch (Exception e) {
-                        Bukkit.getLogger().log(Level.SEVERE, "Failure to load leaves config", e);
+                if (globalConfig.lock() && !firstLoad) {
+                    Object current = field.get(null);
+                    PapercutConfig.config.addDefault(path, storedValue(current));
+                    if (!PapercutConfig.config.contains(path)) {
+                        PapercutConfig.config.set(path, storedValue(current));
                     }
+                    verifiedConfigs.put(key, verifiedConfig);
+                    continue;
                 }
+
+                Object defaultValue = field.get(null);
+                if (defaultValue == null) {
+                    throw new IllegalStateException("No default value for " + path);
+                }
+                Object storedDefault = storedValue(defaultValue);
+                PapercutConfig.config.addDefault(path, storedDefault);
+
+                try {
+                    Object savedValue = PapercutConfig.config.get(path);
+                    if (savedValue == null) {
+                        savedValue = defaultValue;
+                    }
+                    Object converted = verifiedConfig.verify.convert(String.valueOf(savedValue));
+                    String checkInfo = verifiedConfig.verify.check(null, converted);
+                    if (checkInfo != null) {
+                        throw new IllegalArgumentException(checkInfo);
+                    }
+                    field.set(null, converted);
+                } catch (Exception e) {
+                    // Keep the last valid runtime value and repair the file value.
+                    Object fallback = field.get(null);
+                    PapercutConfig.config.set(path, storedValue(fallback));
+                    PapercutLogger.LOGGER.warning("Invalid Papercut config '" + path + "': "
+                            + e.getMessage() + "; using " + storedValue(fallback));
+                }
+
+                verifiedConfigs.put(key, verifiedConfig);
+            } catch (Exception e) {
+                Bukkit.getLogger().log(Level.SEVERE, "Failure to load Papercut config", e);
             }
         }
 
-        verifiedConfigs.forEach((path, config) -> config.verify.runAfterLoader(config.get()));
+        verifiedConfigs.forEach((path, verifiedConfig) -> {
+            try {
+                verifiedConfig.verify.runAfterLoader(verifiedConfig.get());
+            } catch (Exception e) {
+                Bukkit.getLogger().log(Level.SEVERE, "Failure to apply Papercut config '" + path + "'", e);
+            }
+        });
 
         firstLoad = false;
         PapercutConfig.save();
@@ -88,59 +108,59 @@ public class GlobalConfigManager {
     }
 
     public static Set<String> getVerifiedConfigPaths() {
-        return verifiedConfigs.keySet();
+        return Set.copyOf(verifiedConfigs.keySet());
     }
 
-    public record RemovedVerifiedConfig(RemovedConfig config, ConfigConvert<? super Object> convert, Field field,
+    private static Object storedValue(Object value) {
+        return value instanceof Enum<?> enumValue ? enumValue.name() : value;
+    }
+
+    public record RemovedVerifiedConfig(RemovedConfig config, ConfigConvert<Object> convert, Field field,
                                         String path) {
 
         public void run() {
-            if (config.transform()) {
-                if (PapercutConfig.config.contains(path)) {
-                    String string = PapercutConfig.config.get(path).toString();
+            if (config.transform() && PapercutConfig.config.contains(path)) {
+                if (convert == null) {
+                    PapercutLogger.LOGGER.warning("No converter for removed config " + path);
+                } else {
                     try {
-                        Object object = convert.convert(string);
-                        field.set(null, object);
+                        Object value = convert.convert(String.valueOf(PapercutConfig.config.get(path)));
+                        field.set(null, value);
                     } catch (Exception e) {
-                        e.printStackTrace();
+                        PapercutLogger.LOGGER.log(Level.WARNING, "Unable to migrate removed config " + path, e);
                     }
                 }
             }
             PapercutConfig.config.set(path, null);
         }
 
+        @SuppressWarnings("unchecked")
         public static RemovedVerifiedConfig build(RemovedConfig config, Field field) {
-            StringBuilder path = new StringBuilder("settings.");
-            for (int i = 0; i < config.category().length; i++) {
-                path.append(config.category()[i]).append(".");
-            }
-            path.append(config.name());
-
-            ConfigConvert configConvert = null;
+            String path = configPath(config.category(), config.name());
+            ConfigConvert<Object> converter = null;
             try {
                 Constructor<? extends ConfigConvert<?>> constructor = config.convert().getDeclaredConstructor();
                 constructor.setAccessible(true);
-                configConvert = constructor.newInstance();
+                converter = (ConfigConvert<Object>) constructor.newInstance();
             } catch (Exception e) {
-                e.printStackTrace();
+                PapercutLogger.LOGGER.log(Level.SEVERE, "Unable to create converter for " + path, e);
             }
-
-            return new RemovedVerifiedConfig(config, configConvert, field, path.toString());
+            return new RemovedVerifiedConfig(config, converter, field, path);
         }
     }
 
-    public record VerifiedConfig(GlobalConfig config, ConfigVerify<? super Object> verify, Field field, String path) {
+    public record VerifiedConfig(GlobalConfig config, ConfigVerify<Object> verify, Field field, String path) {
 
-        public void set(String realValue) throws IllegalArgumentException {
+        public synchronized void set(String realValue) throws IllegalArgumentException {
             if (config.lock()) {
                 throw new IllegalArgumentException("locked");
             }
 
-            Object value;
+            final Object value;
             try {
                 value = verify.convert(realValue);
             } catch (Exception e) {
-                throw new IllegalArgumentException("value parse error: " + e.getMessage());
+                throw new IllegalArgumentException("value parse error: " + e.getMessage(), e);
             }
 
             String checkInfo = verify.check(this.get(), value);
@@ -150,15 +170,16 @@ public class GlobalConfigManager {
 
             try {
                 field.set(null, value);
-                PapercutConfig.config.set(path, verify instanceof ConfigVerify.EnumConfigVerify ? realValue.toUpperCase(Locale.ROOT) : value);
+                PapercutConfig.config.set(path, storedValue(value));
+                PapercutConfig.applyLinearSettings();
                 PapercutConfig.save();
             } catch (IllegalAccessException e) {
-                throw new IllegalArgumentException("?");
+                throw new IllegalArgumentException("Unable to set " + path, e);
             }
         }
 
         public String getString() {
-            return this.get().toString();
+            return String.valueOf(this.get());
         }
 
         public Object get() {
@@ -170,24 +191,25 @@ public class GlobalConfigManager {
             }
         }
 
+        @SuppressWarnings("unchecked")
         public static VerifiedConfig build(GlobalConfig config, Field field) {
-            StringBuilder path = new StringBuilder("settings.");
-            for (int i = 0; i < config.category().length; i++) {
-                path.append(config.category()[i]).append(".");
-            }
-            path.append(config.name());
-
-            ConfigVerify configVerify = null;
+            String path = configPath(config.category(), config.name());
             try {
                 Constructor<? extends ConfigVerify<?>> constructor = config.verify().getDeclaredConstructor();
                 constructor.setAccessible(true);
-                configVerify = constructor.newInstance();
+                ConfigVerify<Object> verifier = (ConfigVerify<Object>) constructor.newInstance();
+                return new VerifiedConfig(config, verifier, field, path);
             } catch (Exception e) {
-                e.printStackTrace();
+                throw new IllegalArgumentException("Unable to create verifier for " + path, e);
             }
-
-
-            return new VerifiedConfig(config, configVerify, field, path.toString());
         }
+    }
+
+    private static String configPath(String[] category, String name) {
+        StringBuilder path = new StringBuilder("settings.");
+        for (String part : category) {
+            path.append(part).append('.');
+        }
+        return path.append(name).toString();
     }
 }

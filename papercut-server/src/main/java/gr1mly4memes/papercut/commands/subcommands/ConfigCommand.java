@@ -2,7 +2,7 @@ package gr1mly4memes.papercut.commands.subcommands;
 
 import gr1mly4memes.papercut.commands.GlobalConfigManager;
 import gr1mly4memes.papercut.commands.PapercutSubcommand;
-import io.papermc.paper.command.CommandUtil;
+import org.bukkit.util.StringUtil;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.JoinConfiguration;
 import net.kyori.adventure.text.format.NamedTextColor;
@@ -65,7 +65,7 @@ public class ConfigCommand implements PapercutSubcommand {
         switch (args.length) {
             case 1 -> {
                 List<String> list = new ArrayList<>(GlobalConfigManager.getVerifiedConfigPaths());
-                return CommandUtil.getListMatchingLast(sender, args, list);
+                return StringUtil.copyPartialMatches(args[args.length - 1], list, new ArrayList<>());
             }
 
             case 2 -> {
@@ -74,7 +74,7 @@ public class ConfigCommand implements PapercutSubcommand {
                     if (verifiedConfig.config().lock()) {
                         return Collections.singletonList("<LOCKED CONFIG>");
                     }
-                    return CommandUtil.getListMatchingLast(sender, args, verifiedConfig.verify().valueSuggest());
+                    return StringUtil.copyPartialMatches(args[args.length - 1], verifiedConfig.verify().valueSuggest(), new ArrayList<>());
                 } else {
                     return Collections.singletonList("<ERROR CONFIG>");
                 }

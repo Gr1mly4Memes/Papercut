@@ -48,7 +48,8 @@ public class PufferfishSentryAppender extends AbstractAppender {
 		SentryEvent event = new SentryEvent(e.getThrown());
 		
 		Message sentryMessage = new Message();
-		sentryMessage.setMessage(e.getMessage().getFormattedMessage());
+		sentryMessage.setMessage(e.getMessage() == null ? "null" : e.getMessage().getFormattedMessage());
+		event.setMessage(sentryMessage);
 		
 		event.setThrowable(e.getThrown());
 		event.setLevel(getLevel(e.getLevel()));
@@ -87,7 +88,7 @@ public class PufferfishSentryAppender extends AbstractAppender {
 		breadcrumb.setLevel(getLevel(e.getLevel()));
 		breadcrumb.setCategory(e.getLoggerName());
 		breadcrumb.setType(e.getLoggerName());
-		breadcrumb.setMessage(e.getMessage().getFormattedMessage());
+		breadcrumb.setMessage(e.getMessage() == null ? "null" : e.getMessage().getFormattedMessage());
 		
 		Sentry.addBreadcrumb(breadcrumb);
 	}
@@ -128,8 +129,8 @@ public class PufferfishSentryAppender extends AbstractAppender {
 		}
 		
 		private Result filter(String loggerName) {
-			return loggerName != null && loggerName.startsWith("gg.castaway.pufferfish.sentry") ? Result.DENY
-					: Result.NEUTRAL;
+			return loggerName != null && (loggerName.startsWith("gg.pufferfish.pufferfish.sentry")
+					|| loggerName.startsWith("io.sentry")) ? Result.DENY : Result.NEUTRAL;
 		}
 		
 	}
